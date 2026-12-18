@@ -1,0 +1,11 @@
+schema_version: 2
+n_concurrent_trials: 6
+environment:
+  type: docker
+  delete: true
+agents:
+  - name: oracle
+  # - name: terminus-2
+  #   model_name: deepseek/deepseek-v4.1-flash
+datasets:
+  - path: datasets/longrca-bench
