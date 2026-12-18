@@ -1,0 +1,40 @@
+[
+  {
+    "adapter_name": "whatworkedbench",
+    "adapter_builders": [
+      "Picrew (97456314+Picrew@users.noreply.github.com)"
+    ],
+    "original_benchmark": [
+      {
+        "split": "full",
+        "size": 36,
+        "harness": "agent",
+        "supported_agents": [
+          "None"
+        ],
+        "adaptable": true,
+        "notes": "The proposed parity split spans two mask widths and three measurement budgets. Docker Compose is required for the isolated broker."
+      }
+    ],
+    "harbor_adapter": [
+      {
+        "split": "full",
+        "adapted_benchmark_size": 36,
+        "parity_benchmark_size": 3,
+        "parity_sampling_rate": 0.08333333333333333,
+        "registry_benchmark_size": 0,
+        "added_agents": [
+          "None"
+        ],
+        "parity_matching_agents": [
+          "None"
+        ],
+        "parity_unmatching_agents": [
+          "None"
+        ],
+        "parity_costs": "$1.30",
+        "notes": "Proposed parity sample and estimated peak model cost only. Team confirmation, parity and publication are pending."
+      }
+    ]
+  }
+]
