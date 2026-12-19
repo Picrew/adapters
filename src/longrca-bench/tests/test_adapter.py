@@ -8,6 +8,9 @@ from collections import Counter
 from pathlib import Path
 from typing import ClassVar
 
+import pyarrow as pa
+import pyarrow.parquet as pq
+
 from longrca_bench.adapter import TEMPLATE, LongRCABenchAdapter, parity_ids
 
 score = runpy.run_path(str(TEMPLATE / "tests/score.py"))["score"]
@@ -60,6 +63,46 @@ class GenerationTests(unittest.TestCase):
         self.assertEqual(
             Counter(key.split("__")[0] for key in subset), {src: 12 for src in "abcde"}
         )
+
+    def test_subsets_do_not_reuse_or_clean_a_larger_dataset(self):
+        rows = [
+            {
+                "question_ID": f"src__{i}",
+                "history": [{"step": 0, "name": "worker", "content": "message"}],
+                "mistake_step": 0,
+                "mistake_agent": "worker",
+            }
+            for i in range(14)
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, mini = root / "full.parquet", root / "mini.parquet"
+            pq.write_table(pa.Table.from_pylist(rows), source)
+            pq.write_table(pa.Table.from_pylist(rows[:2]), mini)
+            full = root / "full"
+            LongRCABenchAdapter(full)._generate(source)
+            marker = full / "src-0" / "keep"
+            marker.touch()
+            for path, selection in [
+                (source, {"split": "parity"}),
+                (mini, {"split": "mini"}),
+                (source, {"limit": 1}),
+                (source, {"task_ids": ["src__0"]}),
+            ]:
+                with (
+                    self.subTest(selection=selection),
+                    self.assertRaisesRegex(ValueError, "separate --output-dir"),
+                ):
+                    LongRCABenchAdapter(full, overwrite=True, **selection)._generate(
+                        path
+                    )
+                self.assertTrue(marker.exists())
+                self.assertEqual(len(list(full.glob("*/task.toml"))), len(rows))
+            for path, split, size in [(source, "parity", 12), (mini, "mini", 2)]:
+                dest = root / split
+                LongRCABenchAdapter(dest, split=split)._generate(path)
+                LongRCABenchAdapter(dest, split=split, overwrite=True)._generate(path)
+                self.assertEqual(len(list(dest.glob("*/task.toml"))), size)
 
     def test_only_history_goes_into_the_image(self):
         history = [{"step": 0, "name": "worker", "content": "开始"}]

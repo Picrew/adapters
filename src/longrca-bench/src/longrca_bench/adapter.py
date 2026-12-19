@@ -94,6 +94,14 @@ class LongRCABenchAdapter:
                 raise ValueError(f"Unknown IDs in {self.split}: {sorted(unknown)}")
             ids = list(dict.fromkeys(lookup[key] for key in self.task_ids))
         chosen = set(ids[: self.limit])
+        # Harbor discovers the whole directory. Reject mixed selections before
+        # replacing any task, and never clean up unrelated files implicitly.
+        existing = {p.parent.name for p in self.output_dir.glob("*/task.toml")}
+        if existing - {slug(qid) for qid in chosen}:
+            raise ValueError(
+                f"{self.output_dir} contains tasks outside this selection. "
+                "Use a separate --output-dir for each split, even with --overwrite."
+            )
         self.output_dir.mkdir(exist_ok=True, parents=True)
         for batch in pq.ParquetFile(path).iter_batches(batch_size=16):
             for row in batch.to_pylist():
