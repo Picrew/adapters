@@ -1,4 +1,5 @@
 version = "1.0"
+artifacts = ["/workspace/prediction.json"]
 
 [task]
 name = "longrca-bench/@NAME@"
@@ -11,6 +12,7 @@ difficulty = "hard"
 tags = ["agent-trajectories", "root-cause-analysis"]
 
 [environment]
+network_mode = "no-network"
 cpus = 1
 memory_mb = 1024
 
@@ -19,5 +21,11 @@ timeout_sec = 1800.0
 user = "analyst"
 
 [verifier]
+environment_mode = "separate"
 timeout_sec = 120.0
 user = "root"
+
+[verifier.environment]
+network_mode = "no-network"
+cpus = 1
+memory_mb = 1024

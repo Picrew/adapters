@@ -2,16 +2,20 @@
 
 import json
 import runpy
+import sys
 import tempfile
+import tomllib
 import unittest
 from collections import Counter
 from pathlib import Path
 from typing import ClassVar
+from unittest.mock import patch
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 
 from longrca_bench.adapter import TEMPLATE, LongRCABenchAdapter, parity_ids
+from longrca_bench.main import main
 
 score = runpy.run_path(str(TEMPLATE / "tests/score.py"))["score"]
 
@@ -56,6 +60,30 @@ class ScoringTests(unittest.TestCase):
 
 
 class GenerationTests(unittest.TestCase):
+    def test_cli_output_directories(self):
+        for args, expected in [
+            ([], "datasets/longrca-bench"),
+            (["--split", "mini"], "datasets/longrca-bench-mini"),
+            (["--split", "parity"], "datasets/longrca-bench-parity"),
+            (["--split", "parity", "--output-dir", "custom"], "custom"),
+        ]:
+            with (
+                self.subTest(args=args),
+                patch.object(sys, "argv", ["longrca-bench", *args]),
+                patch("longrca_bench.main.LongRCABenchAdapter") as adapter,
+            ):
+                main()
+                self.assertEqual(adapter.call_args.kwargs["output_dir"], Path(expected))
+                adapter.return_value.run.assert_called_once_with()
+
+    def test_offline_verifier_receives_prediction_as_artifact(self):
+        config = tomllib.loads((TEMPLATE / "task.toml").read_text())
+        self.assertEqual(config["environment"]["network_mode"], "no-network")
+        self.assertEqual(config["artifacts"], ["/workspace/prediction.json"])
+        verifier = config["verifier"]
+        self.assertEqual(verifier["environment_mode"], "separate")
+        self.assertEqual(verifier["environment"]["network_mode"], "no-network")
+
     def test_sampling_is_order_independent(self):
         ids = [f"{src}__{i}" for src in "abcde" for i in range(20)]
         subset = parity_ids(ids)

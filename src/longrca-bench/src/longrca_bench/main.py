@@ -11,8 +11,7 @@ def main():
     parser.add_argument(
         "--output-dir",
         type=Path,
-        required=True,
-        help="Dedicated task directory, e.g. datasets/longrca-bench-parity for --split parity",
+        help="Output directory (default: datasets/longrca-bench, suffixed with -<split> for non-full splits)",
     )
     parser.add_argument("--split", choices=["full", "mini", "parity"], default="full")
     parser.add_argument(
@@ -24,6 +23,9 @@ def main():
     )
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
+    if args.output_dir is None:
+        suffix = "" if args.split == "full" else f"-{args.split}"
+        args.output_dir = Path("datasets") / f"longrca-bench{suffix}"
     if args.limit is not None and args.limit < 1:
         parser.error("--limit must be positive")
     try:
