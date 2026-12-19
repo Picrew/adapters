@@ -13,11 +13,28 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from whatworkedbench.adapter import WhatWorkedBenchAdapter, budget_for, download_archive
+from whatworkedbench.main import main
 
 ARCHIVE = os.environ.get("WHATWORKEDBENCH_ARCHIVE")
 
 
 class GenerationTests(unittest.TestCase):
+    def test_cli_output_directories(self):
+        for args, expected in [
+            ([], "datasets/whatworkedbench"),
+            (["--split", "sanity"], "datasets/whatworkedbench-sanity"),
+            (["--split", "parity"], "datasets/whatworkedbench-parity"),
+            (["--split", "parity", "--output-dir", "custom"], "custom"),
+        ]:
+            with (
+                self.subTest(args=args),
+                patch.object(sys, "argv", ["whatworkedbench", *args]),
+                patch("whatworkedbench.main.WhatWorkedBenchAdapter") as adapter,
+            ):
+                main()
+                self.assertEqual(adapter.call_args.kwargs["output_dir"], Path(expected))
+                adapter.return_value.run.assert_called_once_with()
+
     def test_budget(self):
         for dim, family, expected in [
             (4, "classification", 8),
