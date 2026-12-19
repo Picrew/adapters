@@ -13,7 +13,9 @@ from urllib.request import ProxyHandler, build_opener
 def request(action, payload=None):
     try:
         with build_opener(ProxyHandler({})).open(
-            f"http://measurements:8080/{action}", json.dumps(payload).encode(), timeout=10
+            f"http://measurements:8080/{action}",
+            json.dumps(payload).encode(),
+            timeout=10,
         ) as response:
             return json.load(response)
     except HTTPError as exc:
@@ -54,17 +56,22 @@ resource.setrlimit(resource.RLIMIT_FSIZE, (2000000, 2000000))
 runpy.run_path(sys.argv[1], init_globals={"observations": json.load(sys.stdin)}, run_name="__main__")
 """
         subprocess.run(
-            [sys.executable, "-I", "-c", code, args.script], check=True,
-            input=json.dumps(observations(receipt)), text=True, timeout=min(45, receipt["remaining"])
+            [sys.executable, "-I", "-c", code, args.script],
+            check=True,
+            input=json.dumps(observations(receipt)),
+            text=True,
+            timeout=min(45, receipt["remaining"]),
         )
     else:
         if args.answer in {"ridge_main", "ridge_pair"}:
-            from wwb_helpers import fit_surface
-            degree = 1 if args.answer == "ridge_main" else 2
-            table = fit_surface(observations(request("status")), degree=degree)["predictions"]
+            payload = {"estimator": args.answer}
         else:
-            table = json.loads(Path(args.answer).read_text(), object_pairs_hook=unique)
-        print(json.dumps(request("submit", table)))
+            payload = {
+                "predictions_json": json.loads(
+                    Path(args.answer).read_text(), object_pairs_hook=unique
+                )
+            }
+        print(json.dumps(request("submit", payload)))
 
 
 if __name__ == "__main__":

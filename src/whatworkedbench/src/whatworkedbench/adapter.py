@@ -16,7 +16,10 @@ from urllib.request import urlopen
 REVISION = "ddb68ea0f59965d2270b0334ed1fb1b4de56dd8c"
 URL = f"https://codeload.github.com/EthanNing/WhatWorkedBench/tar.gz/{REVISION}"
 SHA256 = "e9953dc36d74c9f38e6b0761bee2f2d7e7843cec5962f0b74db71d6039070ccc"
-PARITY = {"spambase", "scifact__d6", "graph_lesmis__d6"}
+SUBSETS = {
+    "parity": {"spambase", "scifact__d6", "graph_lesmis__d6"},
+    "sanity": {"airfoil", "seeds", "co2__d6", "astronaut__d6", "mitdb_100__d6"},
+}
 TEMPLATE = Path(__file__).with_name("task-template")
 
 
@@ -65,8 +68,13 @@ class WhatWorkedBenchAdapter:
                 return archive.extractfile(f"WhatWorkedBench-{REVISION}/{path}").read()
 
             tasks = json.loads(read("benchmark/manifest.json"))["instances"]
-            if self.split == "parity":
-                tasks = [t for t in tasks if t["instance"] in PARITY]
+            if self.split != "full":
+                selected = SUBSETS[self.split]
+                tasks = [t for t in tasks if t["instance"] in selected]
+                if len(tasks) != len(selected):
+                    raise ValueError(
+                        f"Incomplete {self.split} subset in pinned manifest"
+                    )
             if len({slug(t["instance"]) for t in tasks}) != len(tasks):
                 raise ValueError("Duplicate task name")
             if self.task_ids:
@@ -81,8 +89,18 @@ class WhatWorkedBenchAdapter:
                 tasks = list(
                     {lookup[k]["instance"]: lookup[k] for k in self.task_ids}.values()
                 )
+            tasks = tasks[: self.limit]
+            # Harbor discovers every task in the directory. Never silently mix splits
+            # or remove unrelated tasks when regenerating a smaller selection.
+            selected_dirs = {slug(task["instance"]) for task in tasks}
+            existing = {p.parent.name for p in self.output_dir.glob("*/task.toml")}
+            if existing - selected_dirs:
+                raise ValueError(
+                    f"{self.output_dir} contains tasks outside this selection. "
+                    "Use a separate --output-dir for each split, even with --overwrite."
+                )
             self.output_dir.mkdir(parents=True, exist_ok=True)
-            for task in tasks[: self.limit]:
+            for task in tasks:
                 self._write(task, read)
 
     def _write(self, task, read):
@@ -125,8 +143,16 @@ class WhatWorkedBenchAdapter:
         )
         env = dest / "environment"
         broker = env / "broker"
+        # A host-side tool runner reads the original roles without the shell appendix.
+        messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": prompt},
+        ]
+        (env / "messages.json").write_text(json.dumps(messages, ensure_ascii=False))
         (env / "public.json").write_bytes(public)
-        (env / "wwb_helpers.py").write_bytes(read("whatworkedbench/helpers.py"))
+        helpers = read("whatworkedbench/helpers.py")
+        (env / "wwb_helpers.py").write_bytes(helpers)
+        (broker / "wwb_helpers.py").write_bytes(helpers)
         (broker / "episode.py").write_bytes(read("whatworkedbench/episode.py"))
         (broker / "reference.json").write_bytes(reference)
         (broker / "budget").write_text(str(budget))

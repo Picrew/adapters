@@ -1,3 +1,5 @@
 #!/bin/sh
 set -eu
-exec /usr/local/bin/python -I /tests/verify.py
+/usr/local/bin/python -I /tests/verify.py
+test -s /logs/verifier/reward.json
+test -s /logs/verifier/reward.txt

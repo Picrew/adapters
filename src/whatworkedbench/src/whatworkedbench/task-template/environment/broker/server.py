@@ -15,6 +15,25 @@ class Session:
         self.episode.start(reference, budget)
         self.started = None
         self.calculations = 0
+        self.estimator = None
+
+    def submission(self, payload):
+        if not isinstance(payload, dict):
+            raise TypeError("Expected predictions_json or estimator")
+        if set(payload) == {"predictions_json"}:
+            return payload["predictions_json"], None
+        if set(payload) != {"estimator"} or payload["estimator"] not in (
+            "ridge_main",
+            "ridge_pair",
+        ):
+            raise ValueError("Choose exactly one submission mode")
+        from wwb_helpers import fit_surface
+
+        estimator = payload["estimator"]
+        observed = self.episode.action("status")["observations"]
+        inputs = [{"mask": mask, "utility": value} for mask, value in observed.items()]
+        fit = fit_surface(inputs, degree=1 if estimator == "ridge_main" else 2)
+        return fit["predictions"], estimator
 
     def dispatch(self, action, payload=None):
         if action == "score":
@@ -23,9 +42,15 @@ class Session:
                 return {"submitted": False}
             result = self.episode.action("score")
             result.pop("prediction_table")
-            return {"submitted": True, "metrics": result}
+            return {"submitted": True, "metrics": result, "estimator": self.estimator}
 
+        # Harbor's readiness probe calls status before the first model request.
+        # Repeated probes and agent status calls must never reset the clock.
         if self.started is None:
+            if action != "status":
+                raise ValueError(
+                    "Initialize the session with status before running the agent"
+                )
             self.started = time.monotonic()
         elapsed = time.monotonic() - self.started
         if elapsed >= 1800:
@@ -37,9 +62,24 @@ class Session:
             action = "status"
         if action not in {"status", "observe", "submit"}:
             raise ValueError("Unknown action")
-        receipt = self.episode.action(action, payload)
-        return dict(receipt, elapsed=elapsed, remaining=1800 - elapsed,
-                    calculations_remaining=20 - self.calculations)
+        if action == "submit":
+            if self.episode.action("status")["closed"]:
+                raise ValueError("Episode is already closed")
+            table, estimator = self.submission(payload)
+            elapsed = time.monotonic() - self.started
+            if elapsed >= 1800:
+                raise ValueError("Time budget exhausted")
+            receipt = self.episode.action(action, table)
+            self.estimator = estimator
+            receipt["estimator"] = estimator
+        else:
+            receipt = self.episode.action(action, payload)
+        return dict(
+            receipt,
+            elapsed=elapsed,
+            remaining=1800 - elapsed,
+            calculations_remaining=20 - self.calculations,
+        )
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -67,5 +107,7 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp, HTTPServer(("", 8080), Handler) as http:
-        http.session = Session(Path(tmp) / "episode", "reference.json", int(Path("budget").read_text()))
+        http.session = Session(
+            Path(tmp) / "episode", "reference.json", int(Path("budget").read_text())
+        )
         http.serve_forever()

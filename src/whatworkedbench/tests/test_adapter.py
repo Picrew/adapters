@@ -6,10 +6,11 @@ import os
 import runpy
 import sys
 import tempfile
+import tomllib
 import unittest
 from http.client import IncompleteRead
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from whatworkedbench.adapter import WhatWorkedBenchAdapter, budget_for, download_archive
 
@@ -64,6 +65,88 @@ class EpisodeTests(unittest.TestCase):
             self.root / self._testMethodName, self.broker / "reference.json", 8
         )
         self.action = self.session.dispatch
+        self.action("status")  # Harbor readiness probe
+
+    def test_split_directories(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            full = Path(tmp) / "full"
+            archive = Path(ARCHIVE)
+            WhatWorkedBenchAdapter(full, archive=archive).run()
+            marker = full / "spambase" / "keep"
+            marker.touch()
+            for selection in (
+                {"split": "parity"},
+                {"split": "sanity"},
+                {"limit": 1},
+                {"task_ids": ["spambase"]},
+            ):
+                with (
+                    self.subTest(selection=selection),
+                    self.assertRaisesRegex(ValueError, "separate --output-dir"),
+                ):
+                    WhatWorkedBenchAdapter(
+                        full, archive=archive, overwrite=True, **selection
+                    ).run()
+                self.assertTrue(marker.exists())
+                self.assertEqual(len(list(full.glob("*/task.toml"))), 36)
+            sanity = Path(tmp) / "sanity"
+            WhatWorkedBenchAdapter(sanity, archive=archive, split="sanity").run()
+            sanity_names = {p.parent.name for p in sanity.glob("*/task.toml")}
+            parity_names = {p.parent.name for p in self.root.glob("*/task.toml")}
+            self.assertEqual(len(sanity_names), 5)
+            self.assertEqual(len(parity_names), 3)
+            self.assertTrue(sanity_names.isdisjoint(parity_names))
+            WhatWorkedBenchAdapter(
+                sanity, archive=archive, split="sanity", overwrite=True
+            ).run()
+            self.assertEqual(
+                sanity_names, {p.parent.name for p in sanity.glob("*/task.toml")}
+            )
+
+    def test_role_messages_and_clock_probe(self):
+        for path in self.root.glob("*/task.toml"):
+            task = path.parent
+            probe = tomllib.loads(path.read_text())["environment"]["healthcheck"][
+                "command"
+            ]
+            self.assertIn("wwb status", probe)
+            messages = json.loads((task / "environment/messages.json").read_text())
+            self.assertEqual([m["role"] for m in messages], ["system", "user"])
+            canonical = "\n\n".join(m["content"] for m in messages)
+            self.assertNotIn("## Terminal interface", canonical)
+            self.assertTrue((task / "instruction.md").read_text().startswith(canonical))
+
+    def test_first_deliberation_counts_and_probes_do_not_reset(self):
+        start = self.session.started
+        with patch("time.monotonic", return_value=start + 45):
+            self.assertEqual(self.action("status")["remaining"], 1755)
+        with patch("time.monotonic", return_value=start + 1800):
+            for action in ("status", "observe", "calculate", "submit"):
+                with self.assertRaisesRegex(ValueError, "Time budget"):
+                    self.action(action)
+            self.assertEqual(self.action("score"), {"submitted": False})
+
+    def test_estimator_is_fitted_by_broker_and_recorded_once(self):
+        self.action("observe", ["0011"])
+        for invalid in (
+            {"estimator": "unknown"},
+            {"estimator": "ridge_pair", "predictions_json": {}},
+        ):
+            with self.assertRaises(ValueError):
+                self.action("submit", invalid)
+        helper = Mock()
+        helper.fit_surface.return_value = {
+            "predictions": {f"{i:04b}": 0.5 for i in range(16)}
+        }
+        with patch.dict(sys.modules, {"wwb_helpers": helper}):
+            receipt = self.action("submit", {"estimator": "ridge_pair"})
+        self.assertEqual(receipt["estimator"], "ridge_pair")
+        inputs = helper.fit_surface.call_args.args[0]
+        self.assertEqual({item["mask"] for item in inputs}, {"0000", "1111", "0011"})
+        self.assertEqual(helper.fit_surface.call_args.kwargs["degree"], 2)
+        with self.assertRaises(ValueError):
+            self.action("submit", {"estimator": "ridge_main"})
+        self.assertEqual(self.action("score")["estimator"], "ridge_pair")
 
     def test_parity_set(self):
         for name, budget in [
@@ -95,8 +178,9 @@ class EpisodeTests(unittest.TestCase):
 
     def test_sealed_submission(self):
         with self.assertRaises(ValueError):
-            self.action("submit", {"0000": 0})
-        self.action("submit", {f"{i:04b}": 0 for i in range(16)})
+            self.action("submit", {"predictions_json": {"0000": 0}})
+        self.action("submit", {"predictions_json": {f"{i:04b}": 0 for i in range(16)}})
+        self.assertIsNone(self.action("score")["estimator"])
         result = self.action("score")["metrics"]
         self.assertNotIn("prediction_table", result)
         self.assertLess(result["effect_recovery"], 1)
