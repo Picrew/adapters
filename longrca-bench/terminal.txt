@@ -1,4 +1,4 @@
-  1140/1140 Agent_Acc: 1.000 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 0:40:55 0:00:00
+  1140/1140 Agent_Acc: 1.000 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 1:33:00 0:00:00
 longrca-bench • oracle
 ┏━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━━━━━━┓
 ┃ Trials ┃ Exceptions ┃ Agent_Acc ┃ Step_Acc ┃ Step_Within_5 ┃
@@ -15,7 +15,7 @@ longrca-bench • oracle
 └────────┴───────┘
 
 Job Info
-Total runtime: 40m 59s
+Total runtime: 1h 33m 5s
 Results written to jobs/longrca-oracle/result.json
 Inspect results by running `harbor view jobs`
 Share results by running `harbor upload jobs/longrca-oracle`
