@@ -1,4 +1,4 @@
-  36/36 Effect_Recovery: 1.000 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 0:04:14 0:00:00
+  36/36 Effect_Recovery: 1.000 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 0:09:32 0:00:00
 whatworkedbench • oracle
 ┏━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━━━━┓
 ┃ Trials ┃ Exceptions ┃ Effect_Recov… ┃ Exact_Optima… ┃ Reward ┃ Strict_Effec… ┃
@@ -16,7 +16,7 @@ whatworkedbench • oracle
 └────────┴───────┘
 
 Job Info
-Total runtime: 4m 14s
+Total runtime: 9m 34s
 Results written to jobs/whatworkedbench-oracle/result.json
 Inspect results by running `harbor view jobs`
 Share results by running `harbor upload jobs/whatworkedbench-oracle`
