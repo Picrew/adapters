@@ -1,5 +1,0 @@
-services:
-  main:
-    network_mode: none
-    init: true
-    stop_grace_period: 1s

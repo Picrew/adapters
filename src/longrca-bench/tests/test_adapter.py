@@ -28,6 +28,30 @@ class ScoringTests(unittest.TestCase):
         "length": 12,
     }
 
+    def test_role_normalization(self):
+        for predicted, expected, credit in [
+            ("  DiagnostAgent (-> ActionAgent) ", "DIAGNOSTAGENT", 1),
+            ("diagnostagent", "DiagnostAgent (→ JudgeAgent)", 1),
+            ("ＰＬＡＮＮＥＲ  (Review)", "planner\t(review)", 1),
+            ("Straße", "STRASSE", 1),
+            ("Planner (Review)", "planner", 0),
+            ("Planner (→ Judge) backup", "planner", 0),
+            (" (-> Judge)", " ", 0),
+            ("", "", 0),
+            (True, "true", 0),
+            (3, "3", 0),
+            (None, "none", 0),
+            (["planner"], "planner", 0),
+        ]:
+            with self.subTest(predicted=predicted, expected=expected):
+                self.assertEqual(
+                    score(
+                        dict(self.gold, predicted_role=predicted),
+                        dict(self.gold, predicted_role=expected),
+                    ),
+                    {"agent_acc": credit, "step_acc": 1, "step_within_5": 1},
+                )
+
     def test_independent_role_and_step(self):
         self.assertEqual(
             score(dict(self.gold, predicted_role="other"), self.gold),
@@ -76,9 +100,11 @@ class GenerationTests(unittest.TestCase):
                 self.assertEqual(adapter.call_args.kwargs["output_dir"], Path(expected))
                 adapter.return_value.run.assert_called_once_with()
 
-    def test_offline_verifier_receives_prediction_as_artifact(self):
+    def test_setup_and_execution_network_policies(self):
         config = tomllib.loads((TEMPLATE / "task.toml").read_text())
-        self.assertEqual(config["environment"]["network_mode"], "no-network")
+        self.assertEqual(config["environment"].get("network_mode", "public"), "public")
+        self.assertEqual(config["agent"]["network_mode"], "no-network")
+        self.assertFalse((TEMPLATE / "environment/docker-compose.yaml").exists())
         self.assertEqual(config["artifacts"], ["/workspace/prediction.json"])
         verifier = config["verifier"]
         self.assertEqual(verifier["environment_mode"], "separate")
