@@ -13,6 +13,27 @@ def build_prompt(instruction: str, history: str) -> str:
     )
 
 
+def parse_prediction(content: str | None) -> dict | None:
+    """Accept a single JSON object, optionally enclosed in one Markdown fence."""
+    if not isinstance(content, str):
+        return None
+    text = content.strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if (
+            len(lines) < 3
+            or lines[0][3:].strip().casefold() not in ("", "json")
+            or lines[-1].strip() != "```"
+        ):
+            return None
+        text = "\n".join(lines[1:-1])
+    try:
+        value = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
 async def predict(model: str, prompt: str) -> tuple[dict, dict]:
     """An overflow or unreadable response gets zero. Surface infrastructure errors."""
     from litellm import ContextWindowExceededError, acompletion
@@ -35,10 +56,7 @@ async def predict(model: str, prompt: str) -> tuple[dict, dict]:
         metadata.update(
             n_input_tokens=usage.prompt_tokens, n_output_tokens=usage.completion_tokens
         )
-    try:
-        value = json.loads(response.choices[0].message.content)
-    except (ValueError, TypeError, RecursionError):
-        value = None
-    if not isinstance(value, dict):
+    value = parse_prediction(response.choices[0].message.content)
+    if value is None:
         return {}, {**metadata, "status": "unparseable"}
     return value, {**metadata, "status": "parsed"}

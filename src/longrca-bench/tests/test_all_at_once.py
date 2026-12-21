@@ -32,6 +32,45 @@ class AllAtOnceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(prediction, answer)
         self.assertEqual(metadata["n_output_tokens"], 12)
 
+    async def test_optional_markdown_fences(self):
+        answer = {"question_ID": "x", "predicted_role": "甲", "predicted_step": 0}
+        raw = json.dumps(answer)
+        for text in [
+            raw,
+            f"```json\n{raw}\n```",
+            f"```\n{raw}\n```",
+            f"  ```JSON\r\n{raw}\r\n```  ",
+        ]:
+            with (
+                self.subTest(text=text),
+                patch.dict(sys.modules, litellm=fake_api(text)),
+            ):
+                prediction, metadata = await predict("example", "history")
+                self.assertEqual(prediction, answer)
+                self.assertEqual(metadata["status"], "parsed")
+
+    async def test_rejects_ambiguous_or_invalid_responses(self):
+        block = '```json\n{"question_ID": "x"}\n```'
+        for text in [
+            None,
+            [],
+            "null",
+            "```json\n[]\n```",
+            "```json\n{bad}\n```",
+            "```python\n{}\n```",
+            "Answer:\n" + block,
+            block + "\nDone",
+            block + "\n" + block,
+            block[:-3],
+        ]:
+            with (
+                self.subTest(text=text),
+                patch.dict(sys.modules, litellm=fake_api(text)),
+            ):
+                prediction, metadata = await predict("example", "history")
+                self.assertEqual(prediction, {})
+                self.assertEqual(metadata["status"], "unparseable")
+
     async def test_overflow_and_parse_failures_stay_in_denominator(self):
         api = fake_api("bad JSON")
         api.acompletion.side_effect = [OverflowError(), api.acompletion.return_value]

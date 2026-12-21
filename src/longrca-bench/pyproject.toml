@@ -17,3 +17,8 @@ build-backend = "uv_build"
 
 [tool.uv.build-backend]
 module-name = "longrca_bench"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]

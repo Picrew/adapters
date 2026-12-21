@@ -12,8 +12,8 @@ from .adapter import SHA256, TEMPLATE, parity_ids
 from .all_at_once import build_prompt, predict
 
 
-def source_prompts(parquet: Path):
-    """Select the same 60 questions without reading labels or generated tasks."""
+def source_ids(parquet: Path) -> set[str]:
+    """Verify Full and select the fixed 60 IDs without reading labels."""
     with parquet.open("rb") as f:
         if hashlib.file_digest(f, "sha256").hexdigest() != SHA256["full"]:
             raise ValueError("Expected the pinned Full Parquet file")
@@ -22,6 +22,12 @@ def source_prompts(parquet: Path):
     )
     if len(selected) != 60:
         raise ValueError("Expected 12 questions per source")
+    return selected
+
+
+def source_prompts(parquet: Path):
+    """Read just the selected inputs, without annotations or generated tasks."""
+    selected = source_ids(parquet)
     template = (TEMPLATE / "instruction.md").read_text(encoding="utf-8")
     for batch in pq.ParquetFile(parquet).iter_batches(
         batch_size=16, columns=["question_ID", "history"]
