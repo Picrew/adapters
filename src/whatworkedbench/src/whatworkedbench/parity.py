@@ -1,0 +1,187 @@
+"""Shared four-tool model loop. Only the transport to the episode differs."""
+
+import asyncio
+import hashlib
+import json
+import time
+
+from .calculator import calculate, calculator_image
+
+
+def tool(name, description, properties, required=()):
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": {
+                "type": "object",
+                "properties": properties,
+                "required": list(required),
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
+TOOLS = [
+    tool("status", "Show observations, credits and time remaining.", {}),
+    tool(
+        "observe_many",
+        "Measure a batch of binary masks.",
+        {"masks": {"type": "array", "items": {"type": "string"}}},
+        ["masks"],
+    ),
+    tool(
+        "calculate_python",
+        "Run Python with observations (a list of mask and utility records). Print results. Each call is isolated.",
+        {"code": {"type": "string"}},
+        ["code"],
+    ),
+    tool(
+        "submit_diagnosis",
+        "Submit exactly one of a complete JSON mask-to-utility mapping or an estimator. This ends the episode.",
+        {
+            "predictions_json": {"type": "string"},
+            "estimator": {"type": "string", "enum": ["ridge_main", "ridge_pair"]},
+        },
+    ),
+]
+
+
+def prompt_hash(messages):
+    return hashlib.sha256(json.dumps(messages, ensure_ascii=False).encode()).hexdigest()
+
+
+class ToolRejected(ValueError):
+    """Invalid model input. Infrastructure errors must abort the run."""
+
+
+def unique(pairs):
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError("Duplicate JSON key")
+    return dict(pairs)
+
+
+def parse_call(name, arguments):
+    args = json.loads(arguments, object_pairs_hook=unique)
+    if not isinstance(args, dict):
+        raise TypeError("Expected a JSON object")
+    if name == "status" and not args:
+        return "status", None
+    if name == "observe_many" and set(args) == {"masks"}:
+        return "observe", args["masks"]
+    if (
+        name == "calculate_python"
+        and set(args) == {"code"}
+        and isinstance(args["code"], str)
+    ):
+        return "calculate", args["code"]
+    if name == "submit_diagnosis":
+        if set(args) == {"predictions_json"}:
+            table = args["predictions_json"]
+            if isinstance(table, str):
+                args["predictions_json"] = json.loads(table, object_pairs_hook=unique)
+            return "submit", args
+        if set(args) == {"estimator"} and args["estimator"] in (
+            "ridge_main",
+            "ridge_pair",
+        ):
+            return "submit", args
+    raise ValueError("Unknown tool or invalid arguments")
+
+
+async def invoke(function, dispatch):
+    try:
+        action, value = parse_call(function["name"], function["arguments"])
+        if (
+            action != "calculate"
+            and len(json.dumps(value, allow_nan=False).encode()) > 65536
+        ):
+            raise ValueError("Invalid request length")
+    except (ValueError, TypeError, RecursionError, OverflowError) as exc:
+        raise ToolRejected(str(exc)) from exc
+    if action == "calculate":
+        receipt = await dispatch("calculate", None)
+        result = await calculate(value, receipt["observations"])
+        # Include the elapsed calculation time in the response to the agent.
+        return {**await dispatch("status", None), **result}
+    return await dispatch(action, value)
+
+
+async def complete(**kwargs):
+    from litellm import acompletion
+
+    return await acompletion(**kwargs)
+
+
+async def run_episode(model, messages, dispatch):
+    """Return diagnostics without including a transcript, labels or model secrets."""
+    image = calculator_image()
+    state = await dispatch("status", None)
+    deadline = time.monotonic() + state["remaining"]
+    history = list(messages)
+    report = {
+        "instance": state["instance"],
+        "model": model,
+        "prompt_sha256": prompt_hash(messages),
+        "calculator_image": image,
+        "status": "turn_limit",
+        "tools": [],
+        "turns": 0,
+    }
+    timer = asyncio.timeout(state["remaining"])
+    try:
+        async with timer:
+            for turn in range(1, 65):
+                report["turns"] = turn
+                response = await complete(
+                    model=model,
+                    messages=list(history),
+                    tools=TOOLS,
+                    temperature=0,
+                    max_tokens=8192,
+                    num_retries=0,
+                    timeout=max(0.01, deadline - time.monotonic()),
+                )
+                usage = getattr(response, "usage", None)
+                if usage is not None:
+                    for key, n in (
+                        ("n_input_tokens", usage.prompt_tokens),
+                        ("n_output_tokens", usage.completion_tokens),
+                    ):
+                        report[key] = report.get(key, 0) + n
+                message = response.choices[0].message.model_dump(exclude_none=True)
+                history.append(message)
+                calls = message.get("tool_calls")
+                if not calls:
+                    report["status"] = "no_submission"
+                    return report
+                for call in calls:
+                    function = call["function"]
+                    entry = {"name": function["name"]}
+                    report["tools"].append(entry)
+                    try:
+                        result = await invoke(function, dispatch)
+                    except ToolRejected as exc:
+                        entry["rejected"] = True
+                        result = {"error": str(exc)[:256]}
+                    if result.get("closed"):
+                        report.update(
+                            status="submitted",
+                            credits_remaining=result["credits_remaining"],
+                            estimator=result.get("estimator"),
+                        )
+                        return report
+                    history.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call["id"],
+                            "content": json.dumps(result, allow_nan=False),
+                        }
+                    )
+    except TimeoutError:
+        if not timer.expired():
+            raise
+        report["status"] = "time_limit"
+    return report
