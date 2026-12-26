@@ -27,16 +27,19 @@ def slug(qid):
     return re.sub("[^a-z0-9]+", "-", qid.lower()).strip("-")
 
 
-def parity_ids(ids):
-    """Take the first 12 hash-ranked examples per source, without looking at labels."""
+def parity_ids(ids, split="parity"):
+    """Reserve the next hash-ranked example per source for a disjoint sanity run."""
+    if split not in {"sanity", "parity"}:
+        raise ValueError(f"Unknown experiment split {split}")
+    take = slice(12) if split == "parity" else slice(12, 13)
     groups = defaultdict(list)
     for qid in ids:
         groups[qid.split("__")[0]].append(qid)
-    return {
-        key
-        for group in groups.values()
-        for key in sorted(group, key=lambda x: hashlib.sha256(x.encode()).digest())[:12]
-    }
+    selected = set()
+    for group in groups.values():
+        ranked = sorted(group, key=lambda x: hashlib.sha256(x.encode()).digest())
+        selected.update(ranked[take])
+    return selected
 
 
 def download_parquet(path, source):
@@ -84,8 +87,8 @@ class LongRCABenchAdapter:
         ids = pq.read_table(path, columns=["question_ID"])["question_ID"].to_pylist()
         if len(set(map(slug, ids))) != len(ids) or not all(map(slug, ids)):
             raise ValueError("Invalid or colliding task names")
-        if self.split == "parity":
-            subset = parity_ids(ids)
+        if self.split in {"sanity", "parity"}:
+            subset = parity_ids(ids, self.split)
             ids = [qid for qid in ids if qid in subset]
         lookup = {key: qid for qid in ids for key in (qid, slug(qid))}
         if self.task_ids:

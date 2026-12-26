@@ -13,7 +13,9 @@ def main():
         type=Path,
         help="Output directory (default: datasets/longrca-bench, suffixed with -<split> for non-full splits)",
     )
-    parser.add_argument("--split", choices=["full", "mini", "parity"], default="full")
+    parser.add_argument(
+        "--split", choices=["full", "mini", "sanity", "parity"], default="full"
+    )
     parser.add_argument(
         "--parquet", type=Path, help="Local pinned full or mini Parquet file"
     )

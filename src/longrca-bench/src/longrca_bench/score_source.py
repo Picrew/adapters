@@ -12,8 +12,8 @@ from .adapter import TEMPLATE
 from .source import source_ids
 
 
-def score_round(parquet: Path, records: Path) -> dict:
-    selected = source_ids(parquet)
+def score_round(parquet: Path, records: Path, split: str = "parity") -> dict:
+    selected = source_ids(parquet, split)
     # Read only step indices for the trajectory length, not message contents.
     table = pq.ParquetFile(parquet).read(
         columns=[
@@ -43,6 +43,8 @@ def score_round(parquet: Path, records: Path) -> dict:
                 raise ValueError(
                     f"Line {line_no}: expected a source record with prediction"
                 )
+            if record.get("split", "parity") != split:
+                raise ValueError(f"Line {line_no}: unexpected split")
             qid = record.get("question_ID")
             if not isinstance(qid, str) or qid not in selected:
                 raise ValueError(f"Line {line_no}: unknown question_ID")
@@ -64,10 +66,11 @@ def score_round(parquet: Path, records: Path) -> dict:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--parquet", type=Path, required=True)
+    parser.add_argument("--split", choices=["sanity", "parity"], default="parity")
     parser.add_argument("--records", type=Path, required=True)
     args = parser.parse_args()
     try:
-        result = score_round(args.parquet, args.records)
+        result = score_round(args.parquet, args.records, args.split)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     print(json.dumps(result))
