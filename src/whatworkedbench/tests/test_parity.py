@@ -46,6 +46,7 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ))
         os.environ.pop("WWB_MAX_TOKENS", None)
+        os.environ.pop("WWB_TEMPERATURE", None)
         self.dispatch = AsyncMock(
             return_value={"instance": "task", "remaining": 100, "observations": {}}
         )
@@ -86,6 +87,8 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         last = self.request.await_args.kwargs["messages"]
         self.assertTrue(all("error" in json.loads(m["content"]) for m in last[-2:]))
         self.assertEqual(report["max_tokens"], 32768)
+        self.assertEqual(report["temperature"], 0)
+        self.assertEqual(self.request.await_args.kwargs["temperature"], 0)
         self.assertTrue(
             all(t.kwargs["max_tokens"] == 32768 for t in self.request.await_args_list)
         )
@@ -108,6 +111,19 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(
             all(t.kwargs["max_tokens"] == 65536 for t in self.request.await_args_list)
         )
+
+    async def test_temperature_is_validated_and_recorded(self):
+        for invalid in ["-1", "inf", "nan", "3", "invalid"]:
+            os.environ["WWB_TEMPERATURE"] = invalid
+            with self.assertRaises(ValueError):
+                await self.run_loop()
+        self.request.assert_not_awaited()
+        os.environ["WWB_TEMPERATURE"] = "0.6"
+        self.request.side_effect = [reply(("status", {})), reply()]
+        report = await self.run_loop()
+        self.assertEqual(report["temperature"], 0.6)
+        for call in self.request.await_args_list:
+            self.assertEqual(call.kwargs["temperature"], 0.6)
 
     async def test_bad_limit_stops_before_first_request(self):
         for invalid in ["-1", "0", "invalid"]:

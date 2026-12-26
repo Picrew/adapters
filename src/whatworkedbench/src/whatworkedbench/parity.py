@@ -134,6 +134,9 @@ async def run_episode(model, messages, dispatch):
     max_tokens = int(os.getenv("WWB_MAX_TOKENS", "32768"))
     if max_tokens < 1:
         raise ValueError("WWB_MAX_TOKENS must be a positive integer")
+    temperature = float(os.getenv("WWB_TEMPERATURE", "0"))
+    if not 0 <= temperature <= 2:
+        raise ValueError("WWB_TEMPERATURE must be between 0 and 2")
     image = calculator_image()
     state = await dispatch("status", None)
     deadline = time.monotonic() + state["remaining"]
@@ -143,6 +146,7 @@ async def run_episode(model, messages, dispatch):
         "instance": state["instance"],
         "model": model,
         "max_tokens": max_tokens,
+        "temperature": temperature,
         "reasoning_effort": os.getenv("WWB_REASONING_EFFORT"),
         "thinking": os.getenv("WWB_THINKING"),
         "truncated_turns": [],
@@ -161,7 +165,7 @@ async def run_episode(model, messages, dispatch):
                     model=model,
                     messages=list(history),
                     tools=available,
-                    temperature=0,
+                    temperature=temperature,
                     max_tokens=max_tokens,
                     num_retries=0,
                     timeout=max(0.01, deadline - time.monotonic()),
