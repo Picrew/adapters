@@ -123,6 +123,9 @@ async def complete(**kwargs):
 
 async def run_episode(model, messages, dispatch):
     """Return diagnostics without including a transcript, labels or model secrets."""
+    max_tokens = int(os.getenv("WWB_MAX_TOKENS", "32768"))
+    if max_tokens < 1:
+        raise ValueError("WWB_MAX_TOKENS must be a positive integer")
     image = calculator_image()
     state = await dispatch("status", None)
     deadline = time.monotonic() + state["remaining"]
@@ -131,6 +134,9 @@ async def run_episode(model, messages, dispatch):
     report = {
         "instance": state["instance"],
         "model": model,
+        "max_tokens": max_tokens,
+        "reasoning_effort": os.getenv("WWB_REASONING_EFFORT"),
+        "truncated_turns": [],
         "prompt_sha256": prompt_hash(messages),
         "calculator_image": image,
         "status": "turn_limit",
@@ -147,7 +153,7 @@ async def run_episode(model, messages, dispatch):
                     messages=list(history),
                     tools=available,
                     temperature=0,
-                    max_tokens=8192,
+                    max_tokens=max_tokens,
                     num_retries=0,
                     timeout=max(0.01, deadline - time.monotonic()),
                 )
@@ -158,7 +164,11 @@ async def run_episode(model, messages, dispatch):
                         ("n_output_tokens", usage.completion_tokens),
                     ):
                         report[key] = report.get(key, 0) + n
-                message = response.choices[0].message.model_dump(exclude_none=True)
+                choice = response.choices[0]
+                report["finish_reason"] = choice.finish_reason
+                if choice.finish_reason == "length":
+                    report["truncated_turns"].append(turn)
+                message = choice.message.model_dump(exclude_none=True)
                 history.append(message)
                 calls = message.get("tool_calls")
                 if not calls:

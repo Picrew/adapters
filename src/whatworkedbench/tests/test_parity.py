@@ -32,7 +32,11 @@ def reply(*commands):
         model_dump=lambda **kw: {"role": "assistant", "tool_calls": calls}
     )
     return SimpleNamespace(
-        choices=[SimpleNamespace(message=message)],
+        choices=[
+            SimpleNamespace(
+                message=message, finish_reason="tool_calls" if calls else "stop"
+            )
+        ],
         usage=SimpleNamespace(prompt_tokens=3, completion_tokens=1),
     )
 
@@ -40,6 +44,8 @@ def reply(*commands):
 @patch.dict(os.environ, WWB_CALCULATOR_IMAGE=IMAGE)
 class LoopTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop("WWB_MAX_TOKENS", None)
         self.dispatch = AsyncMock(
             return_value={"instance": "task", "remaining": 100, "observations": {}}
         )
@@ -77,7 +83,35 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.messages), 1)
         last = self.request.await_args.kwargs["messages"]
         self.assertTrue(all("error" in json.loads(m["content"]) for m in last[-2:]))
-        self.assertEqual(self.request.await_args.kwargs["max_tokens"], 8192)
+        self.assertEqual(report["max_tokens"], 32768)
+        self.assertTrue(
+            all(t.kwargs["max_tokens"] == 32768 for t in self.request.await_args_list)
+        )
+        self.assertEqual(report["truncated_turns"], [])
+
+    async def test_longer_limit_and_truncation_diagnostics(self):
+        os.environ["WWB_MAX_TOKENS"] = "65536"
+        first = reply(("status", {}))
+        first.choices[0].finish_reason = "length"
+        last = reply()
+        last.choices[0].finish_reason = "length"
+        self.request.side_effect = [first, last]
+        report = await self.run_loop()
+        self.assertEqual(report["status"], "no_submission")
+        self.assertEqual(report["finish_reason"], "length")
+        self.assertEqual(report["truncated_turns"], [1, 2])
+        self.assertEqual(report["max_tokens"], 65536)
+        self.assertTrue(
+            all(t.kwargs["max_tokens"] == 65536 for t in self.request.await_args_list)
+        )
+
+    async def test_bad_limit_stops_before_first_request(self):
+        for invalid in ["-1", "0", "invalid"]:
+            os.environ["WWB_MAX_TOKENS"] = invalid
+            with self.assertRaises(ValueError):
+                await self.run_loop()
+        self.request.assert_not_awaited()
+        self.dispatch.assert_not_awaited()
 
     async def test_turn_limit_and_missing_submission(self):
         self.request.return_value = reply(("status", {}))
