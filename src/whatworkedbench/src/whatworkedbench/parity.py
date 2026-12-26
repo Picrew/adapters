@@ -113,13 +113,11 @@ async def invoke(function, dispatch):
 async def complete(**kwargs):
     from litellm import acompletion
 
-    # Use the same provider settings on both sides. Without this opt-in,
-    # other providers keep their own default reasoning settings.
-    if os.getenv("WWB_DISABLE_THINKING") == "1":
-        kwargs["extra_body"] = {
-            "thinking": {"type": "disabled"},
-            "reasoning_effort": "none",
-        }
+    # The optional reasoning setting must be the same on both sides.
+    # Providers without this parameter keep their own default behavior.
+    effort = os.getenv("WWB_REASONING_EFFORT")
+    if effort:
+        kwargs["extra_body"] = {"reasoning_effort": effort}
     return await acompletion(**kwargs)
 
 

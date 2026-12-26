@@ -187,17 +187,13 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
         provider = SimpleNamespace(acompletion=AsyncMock())
         with (
             patch.dict(sys.modules, litellm=provider),
-            patch.dict(os.environ, WWB_DISABLE_THINKING="1"),
+            patch.dict(os.environ, WWB_REASONING_EFFORT="low"),
         ):
             await complete(model="fixture")
             provider.acompletion.assert_awaited_with(
-                model="fixture",
-                extra_body={
-                    "thinking": {"type": "disabled"},
-                    "reasoning_effort": "none",
-                },
+                model="fixture", extra_body={"reasoning_effort": "low"}
             )
-            del os.environ["WWB_DISABLE_THINKING"]
+            del os.environ["WWB_REASONING_EFFORT"]
             await complete(model="fixture")
             provider.acompletion.assert_awaited_with(model="fixture")
 
