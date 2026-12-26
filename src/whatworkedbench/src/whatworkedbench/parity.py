@@ -142,6 +142,9 @@ async def run_episode(model, messages, dispatch):
     deadline = time.monotonic() + state["remaining"]
     history = list(messages)
     available = TOOLS
+    # Some providers only support named tool choice in non-thinking mode.
+    request_submission = os.getenv("WWB_SUBMIT_ON_EXHAUSTION") == "1"
+    exhausted = False
     report = {
         "instance": state["instance"],
         "model": model,
@@ -149,6 +152,8 @@ async def run_episode(model, messages, dispatch):
         "temperature": temperature,
         "reasoning_effort": os.getenv("WWB_REASONING_EFFORT"),
         "thinking": os.getenv("WWB_THINKING"),
+        "submit_on_exhaustion": request_submission,
+        "submission_format_turns": [],
         "truncated_turns": [],
         "prompt_sha256": prompt_hash(messages),
         "calculator_image": image,
@@ -161,6 +166,16 @@ async def run_episode(model, messages, dispatch):
         async with timer:
             for turn in range(1, 65):
                 report["turns"] = turn
+                options = {}
+                if request_submission and exhausted:
+                    # No new measurements or computations are possible. Select
+                    # only the response format. The model must supply all
+                    # arguments and the episode still validates the submission.
+                    options["tool_choice"] = {
+                        "type": "function",
+                        "function": {"name": "submit_diagnosis"},
+                    }
+                    report["submission_format_turns"].append(turn)
                 response = await complete(
                     model=model,
                     messages=list(history),
@@ -169,6 +184,7 @@ async def run_episode(model, messages, dispatch):
                     max_tokens=max_tokens,
                     num_retries=0,
                     timeout=max(0.01, deadline - time.monotonic()),
+                    **options,
                 )
                 usage = getattr(response, "usage", None)
                 if usage is not None:
@@ -218,6 +234,7 @@ async def run_episode(model, messages, dispatch):
                             "No more calculations are available."
                         )
                     if result.get("credits_remaining") == 0:
+                        exhausted = result.get("calculations_remaining") == 0
                         result["measurement_limit"] = (
                             "Only previously measured masks can be observed."
                         )

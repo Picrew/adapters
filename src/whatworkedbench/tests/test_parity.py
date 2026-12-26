@@ -47,6 +47,7 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.dict(os.environ))
         os.environ.pop("WWB_MAX_TOKENS", None)
         os.environ.pop("WWB_TEMPERATURE", None)
+        os.environ.pop("WWB_SUBMIT_ON_EXHAUSTION", None)
         self.dispatch = AsyncMock(
             return_value={"instance": "task", "remaining": 100, "observations": {}}
         )
@@ -111,6 +112,55 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(
             all(t.kwargs["max_tokens"] == 65536 for t in self.request.await_args_list)
         )
+
+    async def test_submission_format_uses_both_counters_and_no_default_answer(self):
+        os.environ["WWB_SUBMIT_ON_EXHAUSTION"] = "1"
+        self.request.side_effect = [
+            reply(("status", {})),
+            reply(("status", {})),
+            reply(("status", {})),
+            reply(),
+        ]
+        state = self.dispatch.return_value
+        self.dispatch.side_effect = [
+            state,
+            {**state, "credits_remaining": 1, "calculations_remaining": 0},
+            {**state, "credits_remaining": 0, "calculations_remaining": 1},
+            {**state, "credits_remaining": 0, "calculations_remaining": 0},
+        ]
+        report = await self.run_loop()
+        self.assertEqual(report["status"], "no_submission")
+        self.assertEqual(report["submission_format_turns"], [4])
+        self.assertTrue(report["submit_on_exhaustion"])
+        for request in self.request.await_args_list[:3]:
+            self.assertNotIn("tool_choice", request.kwargs)
+        self.assertEqual(
+            self.request.await_args.kwargs["tool_choice"],
+            {"type": "function", "function": {"name": "submit_diagnosis"}},
+        )
+        for call in self.dispatch.await_args_list:
+            self.assertEqual(call.args, ("status", None))
+
+    async def test_invalid_model_submission_still_rejected_after_exhaustion(self):
+        os.environ["WWB_SUBMIT_ON_EXHAUSTION"] = "1"
+        self.request.side_effect = [
+            reply(("status", {})),
+            reply(("submit_diagnosis", {})),
+            reply(("submit_diagnosis", {"estimator": "ridge_main"})),
+        ]
+        state = dict(
+            self.dispatch.return_value, credits_remaining=0, calculations_remaining=0
+        )
+        self.dispatch.side_effect = [
+            self.dispatch.return_value,
+            state,
+            state,
+            {**state, "closed": True, "estimator": "ridge_main"},
+        ]
+        report = await self.run_loop()
+        self.assertTrue(report["tools"][1]["rejected"])
+        self.assertEqual(report["submission_format_turns"], [2, 3])
+        self.dispatch.assert_awaited_with("submit", {"estimator": "ridge_main"})
 
     async def test_temperature_is_validated_and_recorded(self):
         for invalid in ["-1", "inf", "nan", "3", "invalid"]:

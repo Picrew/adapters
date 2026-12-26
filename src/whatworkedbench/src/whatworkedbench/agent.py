@@ -23,7 +23,7 @@ class FourTools(BaseAgent):
         return "whatworkedbench-four-tools"
 
     def version(self):
-        return "0.1.4"
+        return "0.1.5"
 
     async def setup(self, environment):
         """The task already includes the broker client."""
