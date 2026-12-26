@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import os
 import time
 
 from .calculator import calculate, calculator_image
@@ -112,6 +113,13 @@ async def invoke(function, dispatch):
 async def complete(**kwargs):
     from litellm import acompletion
 
+    # Use the same provider settings on both sides. Without this opt-in,
+    # other providers keep their own default reasoning settings.
+    if os.getenv("WWB_DISABLE_THINKING") == "1":
+        kwargs["extra_body"] = {
+            "thinking": {"type": "disabled"},
+            "reasoning_effort": "none",
+        }
     return await acompletion(**kwargs)
 
 
@@ -121,6 +129,7 @@ async def run_episode(model, messages, dispatch):
     state = await dispatch("status", None)
     deadline = time.monotonic() + state["remaining"]
     history = list(messages)
+    available = TOOLS
     report = {
         "instance": state["instance"],
         "model": model,
@@ -138,7 +147,7 @@ async def run_episode(model, messages, dispatch):
                 response = await complete(
                     model=model,
                     messages=list(history),
-                    tools=TOOLS,
+                    tools=available,
                     temperature=0,
                     max_tokens=8192,
                     num_retries=0,
@@ -166,6 +175,14 @@ async def run_episode(model, messages, dispatch):
                     except ToolRejected as exc:
                         entry["rejected"] = True
                         result = {"error": str(exc)[:256]}
+                    if result.get("calculations_remaining") == 0:
+                        # The episode still enforces its own counter, including
+                        # multiple calls from the same assistant turn.
+                        available = [
+                            t
+                            for t in TOOLS
+                            if t["function"]["name"] != "calculate_python"
+                        ]
                     if result.get("closed"):
                         report.update(
                             status="submitted",

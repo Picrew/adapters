@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -110,6 +111,32 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         self.dispatch.assert_awaited_with("calculate", None)
         self.assertTrue(report["tools"][0]["rejected"])
 
+    async def test_exhausted_calculator_is_removed_for_this_episode_only(self):
+        self.request.side_effect = [
+            reply(("calculate_python", {"code": "print(1)"})),
+            reply(),
+            reply(),
+        ]
+        state = self.dispatch.return_value
+        self.dispatch.side_effect = [
+            state,
+            state,
+            {**state, "calculations_remaining": 0},
+            state,
+        ]
+        with patch(
+            "whatworkedbench.parity.calculate",
+            return_value={"output": "1", "exit_code": 0},
+        ):
+            await self.run_loop()
+            await self.run_loop()
+        tools = [
+            {t["function"]["name"] for t in turn.kwargs["tools"]}
+            for turn in self.request.await_args_list
+        ]
+        self.assertEqual(tools[1], tools[0] - {"calculate_python"})
+        self.assertEqual(tools[2], tools[0])
+
     async def test_transport_errors_are_not_scored(self):
         self.request.side_effect = TimeoutError("provider")
         with self.assertRaisesRegex(TimeoutError, "provider"):
@@ -151,6 +178,28 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
             ),
             ("submit", {"predictions_json": {"00": 0.5}}),
         )
+
+
+class ProviderTests(unittest.IsolatedAsyncioTestCase):
+    async def test_thinking_mode_is_opt_in(self):
+        from whatworkedbench.parity import complete
+
+        provider = SimpleNamespace(acompletion=AsyncMock())
+        with (
+            patch.dict(sys.modules, litellm=provider),
+            patch.dict(os.environ, WWB_DISABLE_THINKING="1"),
+        ):
+            await complete(model="fixture")
+            provider.acompletion.assert_awaited_with(
+                model="fixture",
+                extra_body={
+                    "thinking": {"type": "disabled"},
+                    "reasoning_effort": "none",
+                },
+            )
+            del os.environ["WWB_DISABLE_THINKING"]
+            await complete(model="fixture")
+            provider.acompletion.assert_awaited_with(model="fixture")
 
 
 @unittest.skipUnless(ARCHIVE, "requires WHATWORKEDBENCH_ARCHIVE")

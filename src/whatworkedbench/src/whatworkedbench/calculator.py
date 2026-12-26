@@ -52,7 +52,9 @@ async def calculate(code, observations):
         command,
         input=program.encode(),
         capture_output=True,
-        timeout=60,
+        # Docker startup/teardown can stall on a busy machine. This watchdog
+        # is external to the container's unchanged 30 CPU / 45 wall limits.
+        timeout=240,
         check=True,
     )
     rc, output = result.stdout.split(b"\n", 1)
