@@ -72,13 +72,15 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         ]
         self.dispatch.side_effect = [
             self.dispatch.return_value,
+            self.dispatch.return_value,
+            self.dispatch.return_value,
             {"closed": True, "credits_remaining": 4, "estimator": "ridge_pair"},
         ]
         report = await self.run_loop()
         self.assertEqual(report["status"], "submitted")
         self.assertEqual(report["n_input_tokens"], 6)
         self.assertEqual(report["n_output_tokens"], 2)
-        self.assertEqual(self.dispatch.await_count, 2)
+        self.assertEqual(self.dispatch.await_count, 4)
         self.dispatch.assert_awaited_with("submit", {"estimator": "ridge_pair"})
         self.assertEqual(len(self.messages), 1)
         last = self.request.await_args.kwargs["messages"]
@@ -91,6 +93,7 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_longer_limit_and_truncation_diagnostics(self):
         os.environ["WWB_MAX_TOKENS"] = "65536"
+        os.environ["WWB_THINKING"] = "disabled"
         first = reply(("status", {}))
         first.choices[0].finish_reason = "length"
         last = reply()
@@ -101,6 +104,7 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report["finish_reason"], "length")
         self.assertEqual(report["truncated_turns"], [1, 2])
         self.assertEqual(report["max_tokens"], 65536)
+        self.assertEqual(report["thinking"], "disabled")
         self.assertTrue(
             all(t.kwargs["max_tokens"] == 65536 for t in self.request.await_args_list)
         )
@@ -138,12 +142,60 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         self.dispatch.side_effect = [
             self.dispatch.return_value,
             ToolRejected("Calculation unavailable"),
+            {
+                **self.dispatch.return_value,
+                "credits_remaining": 0,
+                "calculations_remaining": 0,
+                "elapsed": 74,
+                "remaining": 1726,
+            },
         ]
         with patch("whatworkedbench.parity.calculate") as calculate_mock:
             report = await self.run_loop()
             calculate_mock.assert_not_awaited()
-        self.dispatch.assert_awaited_with("calculate", None)
+        self.assertEqual(self.dispatch.await_args_list[1].args, ("calculate", None))
+        self.dispatch.assert_awaited_with("status", None)
         self.assertTrue(report["tools"][0]["rejected"])
+        last = self.request.await_args.kwargs["messages"][-1]
+        receipt = json.loads(last["content"])
+        self.assertEqual(receipt["error"], "Calculation unavailable")
+        self.assertEqual(receipt["remaining"], 1726)
+        self.assertEqual(receipt["elapsed"], 74)
+        self.assertEqual(receipt["credits_remaining"], 0)
+        self.assertEqual(receipt["calculations_remaining"], 0)
+        self.assertEqual(
+            receipt["available_tools"], ["status", "observe_many", "submit_diagnosis"]
+        )
+        self.assertIn("measurement_limit", receipt)
+        self.assertIn("calculation_limit", receipt)
+        self.assertEqual(report["status"], "no_submission")
+
+    async def test_authoritative_deadline_stops_on_tool_rejection(self):
+        self.request.return_value = reply(("status", {}))
+        self.dispatch.side_effect = [
+            self.dispatch.return_value,
+            ToolRejected("Time budget exhausted"),
+        ]
+        self.assertEqual((await self.run_loop())["status"], "time_limit")
+        self.assertEqual(self.dispatch.await_count, 2)
+
+    async def test_deadline_during_rejection_receipt(self):
+        self.request.return_value = reply(("score", {}))
+        self.dispatch.side_effect = [
+            self.dispatch.return_value,
+            ToolRejected("Time budget exhausted"),
+        ]
+        self.assertEqual((await self.run_loop())["status"], "time_limit")
+        self.assertEqual(self.dispatch.await_count, 2)
+
+    async def test_status_failure_after_rejection_is_not_a_model_failure(self):
+        self.request.return_value = reply(("score", {}))
+        self.dispatch.side_effect = [
+            self.dispatch.return_value,
+            RuntimeError("broker unavailable"),
+        ]
+        with self.assertRaisesRegex(RuntimeError, "broker unavailable"):
+            await self.run_loop()
 
     async def test_exhausted_calculator_is_removed_for_this_episode_only(self):
         self.request.side_effect = [
@@ -215,13 +267,36 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ProviderTests(unittest.IsolatedAsyncioTestCase):
+    async def test_provider_thinking_switch_is_explicit(self):
+        from whatworkedbench.parity import complete
+
+        provider = SimpleNamespace(acompletion=AsyncMock())
+        with (
+            patch.dict(sys.modules, litellm=provider),
+            patch.dict(
+                os.environ, WWB_REASONING_EFFORT="none", WWB_THINKING="disabled"
+            ),
+        ):
+            await complete(model="fixture")
+            provider.acompletion.assert_awaited_once_with(
+                model="fixture",
+                extra_body={
+                    "reasoning_effort": "none",
+                    "thinking": {"type": "disabled"},
+                },
+            )
+            os.environ["WWB_THINKING"] = "typo"
+            with self.assertRaisesRegex(ValueError, "WWB_THINKING"):
+                await complete(model="fixture")
+            self.assertEqual(provider.acompletion.await_count, 1)
+
     async def test_thinking_mode_is_opt_in(self):
         from whatworkedbench.parity import complete
 
         provider = SimpleNamespace(acompletion=AsyncMock())
         with (
             patch.dict(sys.modules, litellm=provider),
-            patch.dict(os.environ, WWB_REASONING_EFFORT="low"),
+            patch.dict(os.environ, WWB_REASONING_EFFORT="low", WWB_THINKING=""),
         ):
             await complete(model="fixture")
             provider.acompletion.assert_awaited_with(
@@ -271,6 +346,14 @@ class SourceTests(unittest.IsolatedAsyncioTestCase):
         with patch("whatworkedbench.parity.complete", side_effect=responses) as request:
             await run_round(self.root, cases, "parity", "fixture", output)
         self.assertEqual(request.await_count, 4)
+        history = request.await_args_list[1].kwargs["messages"]
+        rejected, accepted = [json.loads(m["content"]) for m in history[-2:]]
+        self.assertIn("error", rejected)
+        self.assertEqual(rejected["credits_remaining"], 8)
+        self.assertEqual(accepted["credits_remaining"], 7)
+        self.assertEqual(rejected["calculations_remaining"], 20)
+        self.assertLessEqual(accepted["remaining"], rejected["remaining"])
+        self.assertNotIn("measurement_limit", accepted)
         rows = list(map(json.loads, output.read_text().splitlines()))
         self.assertEqual(len(rows), 3)
         self.assertEqual(rows[0]["status"], "submitted")

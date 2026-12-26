@@ -116,8 +116,16 @@ async def complete(**kwargs):
     # The optional reasoning setting must be the same on both sides.
     # Providers without this parameter keep their own default behavior.
     effort = os.getenv("WWB_REASONING_EFFORT")
+    thinking = os.getenv("WWB_THINKING")
+    options = {}
     if effort:
-        kwargs["extra_body"] = {"reasoning_effort": effort}
+        options["reasoning_effort"] = effort
+    if thinking:
+        if thinking not in ("enabled", "disabled"):
+            raise ValueError("WWB_THINKING must be enabled or disabled")
+        options["thinking"] = {"type": thinking}
+    if options:
+        kwargs["extra_body"] = options
     return await acompletion(**kwargs)
 
 
@@ -136,6 +144,7 @@ async def run_episode(model, messages, dispatch):
         "model": model,
         "max_tokens": max_tokens,
         "reasoning_effort": os.getenv("WWB_REASONING_EFFORT"),
+        "thinking": os.getenv("WWB_THINKING"),
         "truncated_turns": [],
         "prompt_sha256": prompt_hash(messages),
         "calculator_image": image,
@@ -182,7 +191,14 @@ async def run_episode(model, messages, dispatch):
                         result = await invoke(function, dispatch)
                     except ToolRejected as exc:
                         entry["rejected"] = True
-                        result = {"error": str(exc)[:256]}
+                        # A rejected action still needs a timed receipt. Status
+                        # reads the live counters without resetting the episode.
+                        if str(exc) == "Time budget exhausted":
+                            raise
+                        result = {
+                            **await dispatch("status", None),
+                            "error": str(exc)[:256],
+                        }
                     if result.get("calculations_remaining") == 0:
                         # The episode still enforces its own counter, including
                         # multiple calls from the same assistant turn.
@@ -191,6 +207,16 @@ async def run_episode(model, messages, dispatch):
                             for t in TOOLS
                             if t["function"]["name"] != "calculate_python"
                         ]
+                        result["available_tools"] = [
+                            t["function"]["name"] for t in available
+                        ]
+                        result["calculation_limit"] = (
+                            "No more calculations are available."
+                        )
+                    if result.get("credits_remaining") == 0:
+                        result["measurement_limit"] = (
+                            "Only previously measured masks can be observed."
+                        )
                     if result.get("closed"):
                         report.update(
                             status="submitted",
@@ -205,6 +231,11 @@ async def run_episode(model, messages, dispatch):
                             "content": json.dumps(result, allow_nan=False),
                         }
                     )
+    except ToolRejected as exc:
+        # Either the action or the follow-up status can cross the deadline.
+        if str(exc) != "Time budget exhausted":
+            raise
+        report["status"] = "time_limit"
     except TimeoutError:
         if not timer.expired():
             raise
